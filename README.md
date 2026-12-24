@@ -1,1 +1,1 @@
-Recursive DNS Resolver in Java. 
+DNS Resolver in Java.
