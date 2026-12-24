@@ -7,16 +7,17 @@ import java.io.IOException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class Resolver {
-
     static final Cache<String, String> cache = Caffeine.newBuilder()
-            .maximumSize(10_000)
-            .expireAfterWrite(Duration.ofSeconds(60))
+            .maximumSize(2048)
+            .expireAfterWrite(Duration.ofSeconds(300))
             .build();
 
     static String resolve(String qname) throws IOException {
-        var key = Name.fromString(qname, Name.root).toString().toLowerCase(Locale.ROOT);
+        var key = Name.fromString(qname, Name.root).toString().toLowerCase(Locale.ROOT); //For example, Google.com becomes google.com.
 
         var ip = cache.getIfPresent(key);
         if (ip != null) {
@@ -24,6 +25,7 @@ public class Resolver {
             return ip;
         }
 
+        System.out.println("Cache miss");
         ip = lookUp(key);
         cache.put(key, ip);
         return ip;
@@ -32,12 +34,12 @@ public class Resolver {
     static String lookUp(String qname) throws IOException {
         var question = Record.newRecord(Name.fromString(qname), Type.A, DClass.IN);
         var query = Message.newQuery(question);
-
         String server = "198.41.0.4";
 
         for (int hop = 0; hop < 10; hop++) {
             var resolver = new SimpleResolver(server);
             resolver.setTimeout(Duration.ofSeconds(3));
+            System.out.println("Server: " + server + " Domain: " + query);
             var reply = resolver.send(query);
 
             for (var r : reply.getSection(Section.ANSWER)) {
