@@ -2,7 +2,6 @@ import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import org.xbill.DNS.*;
 import org.xbill.DNS.Record;
-
 import java.io.IOException;
 import java.time.Duration;
 import java.util.List;
@@ -19,7 +18,7 @@ public class Resolver {
             .expireAfterWrite(Duration.ofSeconds(300))
             .build();
 
-    static String resolve(String qname) throws IOException {
+    static String resolve(String qname) throws IOException, ExecutionException, InterruptedException {
         var key = Name.fromString(qname, Name.root).toString().toLowerCase(Locale.ROOT);
 
         var ip = cache.getIfPresent(key);
@@ -34,7 +33,7 @@ public class Resolver {
         return ip;
     }
 
-    static String lookUp(String qname) throws IOException {
+    static String lookUp(String qname) throws IOException, ExecutionException, InterruptedException {
         var question = Record.newRecord(Name.fromString(qname), Type.A, DClass.IN);
         var query = Message.newQuery(question);
         query.getHeader().unsetFlag(Flags.RD);
@@ -45,7 +44,6 @@ public class Resolver {
             System.out.println("Servers: " + servers + " Domain: " + qname);
 
             var tasks = servers.stream()
-                    .limit(5)
                     .map(server -> (Callable<Message>) () -> {
                         var resolver = new SimpleResolver(server);
                         resolver.setTimeout(Duration.ofSeconds(3));
@@ -53,20 +51,13 @@ public class Resolver {
                         int code = res.getRcode();
                         if (code != Rcode.NOERROR && code != Rcode.NXDOMAIN)
                             throw new IOException(server + " said " + Rcode.string(code));
+                        executor.shutdown();
                         return res;
                     })
                     .toList();
 
             Message reply;
-            try {
-                reply = executor.invokeAny(tasks); // first success wins
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new IOException("Interrupted", e);
-            } catch (ExecutionException e) {
-                throw new IOException("All servers failed for " + qname, e.getCause());
-            }
-
+            reply = executor.invokeAny(tasks);
             for (var r : reply.getSection(Section.ANSWER)) {
                 if (r instanceof ARecord a) return a.getAddress().getHostAddress();
             }
@@ -79,7 +70,9 @@ public class Resolver {
             if (ns.isEmpty()) break;
             servers = List.of(resolve(((NSRecord) ns.get()).getTarget().toString()));
         }
-        throw new IOException("Can't resolve " + qname);
+        System.out.println("Can't resolve " + qname);
+        executor.shutdown();
+        return "";
     }
 
     static List<String> nextServers(Message reply) {
