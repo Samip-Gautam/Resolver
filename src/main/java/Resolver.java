@@ -56,7 +56,7 @@ public class Resolver {
     }
 
     static Message send(List<String> servers, Message query) throws IOException {
-        for (var server : servers.stream().limit(3).toList()) {
+        for (var server : servers.stream().toList()) {
             try {
                 var resolver = new SimpleResolver(server);
                 resolver.setTimeout(Duration.ofSeconds(3));
