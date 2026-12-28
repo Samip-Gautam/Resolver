@@ -2,6 +2,7 @@ import java.io.IOException;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
+import java.net.SocketException;
 import java.util.concurrent.Executors;
 
 class Server {
@@ -9,12 +10,17 @@ class Server {
         try (var socket = new DatagramSocket(new InetSocketAddress(5300));
              var executor = Executors.newVirtualThreadPerTaskExecutor()) {
 
-            System.out.println("DNS Server is listening on: " + socket.getLocalSocketAddress());
+            System.out.println("DNS Server is listening on: " + socket.getLocalAddress());
 
-            while (true) {
+            while (!socket.isClosed()) {
                 byte[] buffer = new byte[512];
                 var packet = new DatagramPacket(buffer, buffer.length);
-                socket.receive(packet);
+                try {
+                    socket.receive(packet);
+                } catch (SocketException e) {
+                    if (socket.isClosed()) break; // closed on purpose after an answer
+                    throw e;
+                }
                 executor.submit(() -> handle(socket, packet));
             }
         }
