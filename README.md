@@ -1,1 +1,1 @@
-DNS resolver.Resolver in Java.
+DNS resolver.DnsResolver in Java.
