@@ -12,7 +12,7 @@ public class DnsServer {
     private static final int PORT = 5300;
     private static final int BUFFER_SIZE = 1024;
 
-    private static final DnsResolver resolver = new DnsResolver();
+    private static final resolver.DnsResolver.DnsResolver resolver = new DnsResolver.DnsResolver();
 
     public static void main(String[] args) {
 
