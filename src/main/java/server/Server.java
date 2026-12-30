@@ -1,3 +1,5 @@
+package server;
+
 import java.io.IOException;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
@@ -10,7 +12,7 @@ class Server {
         try (var socket = new DatagramSocket(new InetSocketAddress(5300));
              var executor = Executors.newVirtualThreadPerTaskExecutor()) {
 
-            System.out.println("DNS Server is listening on: " + socket.getLocalAddress());
+            System.out.println("DNS Server.Server is listening on: " + socket.getLocalAddress());
 
             while (!socket.isClosed()) {
                 byte[] buffer = new byte[512];
