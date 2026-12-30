@@ -8,6 +8,7 @@ import org.xbill.DNS.Record;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class DnsResolver {
 
@@ -40,7 +41,9 @@ public class DnsResolver {
 
         System.out.println("\nResolving: " + domain);
 
-        Set<String> failedServerIps = new HashSet<>();
+        // Thread-safe set because DNS queries run concurrently
+        Set<String> failedServerIps =
+                ConcurrentHashMap.newKeySet();
 
         String result;
 
@@ -48,7 +51,9 @@ public class DnsResolver {
             result = resolve(domain, 0, failedServerIps);
 
         } catch (Exception e) {
-            System.out.println("Iterative resolution failed: " + e.getMessage());
+            System.out.println("Iterative resolution failed: "
+                    + e.getMessage());
+
             result = null;
         }
 
@@ -67,7 +72,7 @@ public class DnsResolver {
     }
 
 
-    // Internal resolution with cache
+    // Internal resolution with caching
     private String resolve(
             String domain,
             int depth,
@@ -75,7 +80,7 @@ public class DnsResolver {
     ) throws Exception {
 
         if (depth > MAX_DEPTH) {
-            throw new Exception("Maximum recursion depth reached.");
+            throw new Exception("Maximum depth reached.");
         }
 
         Name name = Name.fromString(domain, Name.root);
@@ -90,7 +95,9 @@ public class DnsResolver {
 
         System.out.println("Cache Status: Miss");
 
-        String address = resolveIteratively(name, depth, failedServerIps);
+        String address = resolveIteratively(
+                name, depth, failedServerIps
+        );
 
         if (address != null) {
             cache.putAddress(key, address);
@@ -100,7 +107,7 @@ public class DnsResolver {
     }
 
 
-    // Iterative DNS resolution
+    // Start iterative resolution
     private String resolveIteratively(
             Name name,
             int depth,
@@ -119,94 +126,119 @@ public class DnsResolver {
             printServers("TLD: cached", servers);
         }
 
-        for (int hop = 0; hop < MAX_REFERRALS; hop++) {
-
-            Message reply = client.queryFirstAvailable(
-                    servers,
-                    query,
-                    failedServerIps
-            );
-
-            if (reply == null) {
-                throw new Exception("No DNS server responded.");
-            }
-
-            int rcode = reply.getRcode();
-
-            if (rcode == Rcode.NXDOMAIN) {
-                return null;
-            }
-
-            if (rcode != Rcode.NOERROR) {
-                throw new Exception("DNS error: " + Rcode.string(rcode));
-            }
-
-            // Check for A record
-            String address = findAddress(reply);
-
-            if (address != null) {
-                return address;
-            }
-
-            // Check for CNAME
-            CNAMERecord alias = findAlias(reply);
-
-            if (alias != null) {
-                return resolve(
-                        alias.getTarget().toString(),
-                        depth + 1,
-                        failedServerIps
-                );
-            }
-
-            // Get NS referrals
-            List<NSRecord> referrals = findReferral(reply);
-
-            if (referrals.isEmpty()) {
-                throw new Exception("No answer or NS referral found.");
-            }
-
-            Name zone = referrals.get(0).getName();
-
-            if (!name.subdomain(zone)) {
-                throw new Exception("Invalid DNS referral: " + zone);
-            }
-
-            // First try glue records
-            String[] nextServers = glueAddresses(reply, referrals);
-
-            // If glue is unavailable, resolve NS hostnames
-            if (nextServers.length == 0) {
-                nextServers = lookUpNameServers(
-                        referrals,
-                        depth + 1,
-                        failedServerIps
-                );
-            }
-
-            if (nextServers.length == 0) {
-                throw new Exception("Could not resolve nameserver IPs.");
-            }
-
-            if (rootReferral) {
-                printServers("TLD", nextServers);
-
-                if (zone.labels() == 2) {
-                    cache.putTldServers(zone, nextServers);
-                }
-
-                rootReferral = false;
-
-            } else {
-                printServers("Authoritative", nextServers);
-            }
-
-            servers = nextServers;
-        }
-
-        throw new Exception("Maximum referral limit reached.");
+        return followReferral(
+                name,
+                query,
+                servers,
+                depth,
+                0,
+                rootReferral,
+                failedServerIps
+        );
     }
 
+
+    // Follow DNS referrals with backtracking
+    private String followReferral(
+            Name name,
+            Message query,
+            String[] servers,
+            int depth,
+            int hop,
+            boolean rootReferral,
+            Set<String> failedServerIps
+    ) throws Exception {
+
+        if (hop >= MAX_REFERRALS) {
+            throw new Exception("Maximum referral limit reached.");
+        }
+
+        // Query all candidate servers concurrently.
+        // Use the first valid response.
+        Message reply = client.queryFirstAvailable(
+                servers,
+                query,
+                failedServerIps
+        );
+
+        if (reply == null) {
+            throw new Exception("No usable DNS response.");
+        }
+
+        // NXDOMAIN means the domain does not exist.
+        if (reply.getRcode() == Rcode.NXDOMAIN) {
+            return null;
+        }
+
+        // Check for an A record.
+        String address = findAddress(reply);
+
+        if (address != null) {
+            return address;
+        }
+
+        // Check for a CNAME.
+        CNAMERecord alias = findAlias(reply);
+
+        if (alias != null) {
+            return resolve(
+                    alias.getTarget().toString(),
+                    depth + 1,
+                    failedServerIps
+            );
+        }
+
+        // Extract the next nameserver referral.
+        List<NSRecord> referrals = findReferral(reply);
+
+        if (referrals.isEmpty()) {
+            throw new Exception("No answer or referral.");
+        }
+
+        Name zone = referrals.get(0).getName();
+
+        if (!name.subdomain(zone)) {
+            throw new Exception("Invalid referral: " + zone);
+        }
+
+        // First try glue addresses.
+        String[] nextServers = glueAddresses(reply, referrals);
+
+        // Resolve nameserver hostnames if glue is unavailable.
+        if (nextServers.length == 0) {
+            nextServers = lookUpNameServers(
+                    referrals,
+                    depth + 1,
+                    failedServerIps
+            );
+        }
+
+        if (nextServers.length == 0) {
+            throw new Exception("No usable nameserver IPs.");
+        }
+
+        // Cache the TLD referral obtained from root.
+        if (rootReferral) {
+            printServers("TLD", nextServers);
+
+            if (zone.labels() == 2) {
+                cache.putTldServers(zone, nextServers);
+            }
+        } else {
+            printServers("Authoritative", nextServers);
+        }
+
+        // Continue with the next referral.
+        return followReferral(
+                name,
+                query,
+                nextServers,
+                depth,
+                hop + 1,
+                false,
+                failedServerIps
+        );
+    }
 
     // Select starting servers
     private String[] startingServers(Name name) {
@@ -241,7 +273,7 @@ public class DnsResolver {
     }
 
 
-    // Find CNAME record
+    // Find CNAME
     private CNAMERecord findAlias(Message reply) {
 
         for (Record record : reply.getSectionArray(Section.ANSWER)) {
@@ -283,12 +315,14 @@ public class DnsResolver {
 
             Name target = nsRecord.getTarget();
 
-            for (Record record : reply.getSectionArray(Section.ADDITIONAL)) {
+            for (Record record :
+                    reply.getSectionArray(Section.ADDITIONAL)) {
 
                 if (record.getName().equals(target)
                         && record instanceof ARecord aRecord) {
 
-                    String ip = aRecord.getAddress().getHostAddress();
+                    String ip =
+                            aRecord.getAddress().getHostAddress();
 
                     if (!addresses.contains(ip)) {
                         addresses.add(ip);
@@ -320,6 +354,7 @@ public class DnsResolver {
             count++;
 
             try {
+
                 String hostname = nsRecord.getTarget().toString();
 
                 String address = resolve(
@@ -333,7 +368,7 @@ public class DnsResolver {
                 }
 
             } catch (Exception e) {
-                // Try the next nameserver
+                // Try the next nameserver hostname
             }
         }
 
@@ -345,14 +380,17 @@ public class DnsResolver {
     private String systemLookup(String domain) {
 
         try {
-            InetAddress[] addresses = InetAddress.getAllByName(domain);
+
+            InetAddress[] addresses =
+                    InetAddress.getAllByName(domain);
 
             if (addresses.length > 0) {
                 return addresses[0].getHostAddress();
             }
 
         } catch (UnknownHostException e) {
-            System.out.println("OS DNS lookup failed: " + e.getMessage());
+            System.out.println("OS DNS lookup failed: "
+                    + e.getMessage());
         }
 
         return null;
