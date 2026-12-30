@@ -252,7 +252,7 @@ public class DnsResolver {
 
         long ttl = Long.MAX_VALUE;
 
-        for (Record record : reply.getSectionArray(Section.ANSWER)) {
+        for (Record record : reply.getSection(Section.ANSWER)) {
 
             if (record instanceof CNAMERecord cnameRecord) {
                 ttl = Math.min(ttl, cnameRecord.getTTL());
